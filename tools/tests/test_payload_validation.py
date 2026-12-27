@@ -59,7 +59,7 @@ class PayloadValidationTests(unittest.TestCase):
                 self.assertTrue(config.getboolean('external_rfid_reader',
                                                   'enabled', fallback=True))
 
-    def test_nozzle_shake_is_opt_in_after_install(self):
+    def test_nozzle_shake_is_enabled_by_each_model_after_install(self):
         for name in ('K2Plus.cfg', 'K2Pro.cfg'):
             with self.subTest(model=name):
                 profile = configparser.ConfigParser(
@@ -67,9 +67,10 @@ class PayloadValidationTests(unittest.TestCase):
                     inline_comment_prefixes=('#',))
                 profile.read(self.klipper / name)
                 self.assertIn('include cfs.cfg', profile.sections())
-                self.assertNotIn('clean_shake', profile['box'])
+                self.assertTrue(profile.getboolean('box', 'clean_shake'))
+                profile.clear()
                 profile.read(self.klipper / 'cfs.cfg')
-                self.assertFalse(profile.getboolean('box', 'clean_shake'))
+                self.assertNotIn('clean_shake', profile['box'])
                 self.assertNotIn('clean_shake_accel', profile['box'])
                 self.assertNotIn('clean_shake_right_x', profile['box'])
 
