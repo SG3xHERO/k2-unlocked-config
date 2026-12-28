@@ -119,6 +119,49 @@ class PayloadValidationTests(unittest.TestCase):
                     self.assertEqual(sensor.getfloat(f'temperature{i}'), temperature)
                     self.assertEqual(sensor.getfloat(f'resistance{i}'), resistance)
 
+    def test_native_nozzle_thermal_adjustment_for_both_models(self):
+        for model, stock_max in (('K2Plus', 350.), ('K2Pro', 300.)):
+            for flowtech in (False, True):
+                for cartographer in (False, True):
+                    for dxc2 in (False, True):
+                        with self.subTest(model=model, flowtech=flowtech,
+                                          cartographer=cartographer, dxc2=dxc2):
+                            profile = configparser.ConfigParser(
+                                interpolation=None, strict=False,
+                                inline_comment_prefixes=('#',))
+                            files = [self.klipper / (model + '.cfg'),
+                                     self.klipper / 'prtouch.cfg',
+                                     self.klipper / 'cfs.cfg']
+                            if dxc2:
+                                files.append(self.klipper / 'dxc2.cfg')
+                            if flowtech:
+                                files.append(self.klipper / 'micro-swiss-flowtech.cfg')
+                            if cartographer:
+                                files.extend((
+                                    self.klipper / ('cartographer-' + model + '.cfg'),
+                                    self.klipper / 'cartographer-macros.cfg'))
+                            self.assertEqual(profile.read(files), [str(f) for f in files])
+
+                            thermal = profile['z_thermal_adjust']
+                            self.assertEqual(thermal['sensor_type'], 'temperature_combined')
+                            self.assertEqual(thermal['sensor_list'], 'extruder')
+                            self.assertEqual(thermal['combination_method'], 'mean')
+                            self.assertEqual(thermal.getfloat('maximum_deviation'), 1.)
+                            self.assertEqual(thermal.getfloat('min_temp'), -30.)
+                            self.assertEqual(thermal.getfloat('max_temp'), 350.)
+                            self.assertEqual(thermal.getfloat('temp_coeff'), -0.00083)
+                            self.assertEqual(thermal.getfloat('max_z_adjustment'), 0.10)
+
+                            heater = profile['extruder']
+                            self.assertEqual(heater['sensor_type'], 'nozzle_thermistor')
+                            self.assertEqual(heater.getfloat('min_temp'), -30.)
+                            self.assertEqual(heater.getfloat('max_temp'),
+                                             350. if flowtech else stock_max)
+                            self.assertLessEqual(thermal.getfloat('min_temp'),
+                                                 heater.getfloat('min_temp'))
+                            self.assertGreaterEqual(thermal.getfloat('max_temp'),
+                                                    heater.getfloat('max_temp'))
+
     def test_macro_names_survive_klipper_command_parsing(self):
         command_parts = re.compile(r'([A-Z_]+|[A-Z*])')
         for path in self.klipper.glob('*.cfg'):
