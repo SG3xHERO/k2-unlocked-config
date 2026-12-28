@@ -73,7 +73,8 @@ def printer(model, homed='xyz', cartographer=False):
     settings = {section: dict(config[section]) for section in config.sections()}
     numeric_options = {
         'k2_homing_sequence': ('probe_max_temperature', 'clearance'),
-        'printer': ('max_z_velocity',),
+        'printer': ('max_z_velocity', 'max_velocity', 'max_accel',
+                    'square_corner_velocity', 'minimum_cruise_ratio'),
         'z_align': ('rise_slow_speed',),
         'k2_print_warmup': ('max_chamber_target', 'active_chamber_heat_threshold',
                             'idle_chamber_exhaust_target', 'chamber_exhaust_headroom'),
@@ -268,6 +269,60 @@ class MacroRenderingTests(unittest.TestCase):
                     with self.subTest(model=model, scanner=scanner,
                                       homed=homed):
                         self._check_print_start(model, scanner, homed, params)
+
+    def test_print_start_resets_tuning_before_filament_checks(self):
+        for model, accel, ratio in (('plus', 30000, 0.5), ('pro', 20000, 0.0)):
+            with self.subTest(model=model):
+                device = printer(model)
+                device['virtual_sdcard']['file_path'] = 'cube.gcode'
+                device['box'] = {}
+                # Local limits must take precedence over the shipped values.
+                device['configfile']['settings']['printer'].update(
+                    max_velocity=620, square_corner_velocity=7)
+                commands = render('macros.cfg', 'START_PRINT', device,
+                                  {'BED_TEMP': '70', 'EXTRUDER_TEMP': '220'})
+                resets = ['M220 S100', 'M221 S100',
+                          f'SET_VELOCITY_LIMIT VELOCITY=620 ACCEL={accel}.0 '
+                          f'SQUARE_CORNER_VELOCITY=7 MINIMUM_CRUISE_RATIO={ratio}']
+                self.assertEqual([line for line in commands if line.startswith(
+                    ('M220 ', 'M221 ', 'SET_VELOCITY_LIMIT '))], resets)
+                self.assertLess(commands.index(resets[-1]),
+                                commands.index('CFS_READ_PRINT_SETTINGS SOURCE=AUTO'))
+
+    def test_resume_keeps_saved_tuning(self):
+        device = printer('plus')
+        device['pause_resume']['is_paused'] = True
+        device['gcode_macro PAUSE'] = dict(nozzle_target=0, part_cooling=0)
+        commands = render('macros.cfg', 'RESUME', device)
+        self.assertIn('RESUME_BASE', commands)
+        self.assertFalse(any(line.startswith(('M220 ', 'M221 ', 'SET_VELOCITY_LIMIT '))
+                             for line in commands))
+
+    def test_print_start_resets_only_live_z_before_homing(self):
+        for model in ('plus', 'pro'):
+            for scanner in (False, True):
+                for retry in (False, True):
+                    with self.subTest(model=model, scanner=scanner, retry=retry):
+                        device = printer(model, cartographer=scanner)
+                        device['virtual_sdcard']['retrying_bed_inspection'] = retry
+                        commands = render('macros.cfg', 'START_PRINT', device,
+                                          {'BED_TEMP': '70', 'EXTRUDER_TEMP': '220'})
+                        self.assertEqual([line for line in commands
+                                          if line.startswith('SET_GCODE_OFFSET')],
+                                         ['SET_GCODE_OFFSET Z=0'])
+                        self.assertLess(commands.index('SET_GCODE_OFFSET Z=0'),
+                                        commands.index('HOME_FOR_PRINT'))
+
+    def test_pause_resume_and_cfs_macros_do_not_reset_live_z(self):
+        for filename in ('macros.cfg', 'cfs.cfg'):
+            config = configparser.RawConfigParser(strict=False)
+            config.read(ROOT / filename)
+            for section in config.sections():
+                if not section.startswith('gcode_macro ') or section == 'gcode_macro START_PRINT':
+                    continue
+                with self.subTest(section=section):
+                    self.assertNotIn('SET_GCODE_OFFSET', config[section]['gcode'])
+                    self.assertNotRegex(config[section]['gcode'], r'(?im)^\s*START_PRINT\b')
 
     def test_print_start_always_uses_current_commands(self):
         for model in ('plus', 'pro'):
