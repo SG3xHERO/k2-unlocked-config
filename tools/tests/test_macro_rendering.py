@@ -655,6 +655,43 @@ class MacroRenderingTests(unittest.TestCase):
             'TURN_OFF_HEATERS', 'M400', 'PRINT_CLEANUP',
             '_PARK_AFTER_PRINT SERVICE=1 RETRACT=1 SEPARATE=1'])
 
+    def test_resume_travel_matches_service_speed_on_both_models(self):
+        shared = configparser.RawConfigParser(
+            strict=False, inline_comment_prefixes=('#',))
+        shared.read(ROOT / 'cfs.cfg')
+        travel = shared['box'].getfloat('travel_velocity') / 60.
+        for model in ('plus', 'pro'):
+            profile = configparser.RawConfigParser(
+                strict=False, inline_comment_prefixes=('#',))
+            profile.read(ROOT / 'models' / ('k2-' + model + '.cfg'))
+            velocity = profile['pause_resume'].getfloat('recover_velocity')
+            self.assertEqual(velocity, 300.)
+            self.assertEqual(velocity, travel)
+            self.assertLessEqual(velocity, profile['printer'].getfloat('max_velocity'))
+            self.assertEqual(profile['printer'].getfloat('max_z_velocity'),
+                             30. if model == 'plus' else 10.)
+            for cfs in (False, True):
+                for override in ({}, {'VELOCITY': '150'}):
+                    with self.subTest(model=model, cfs=cfs, override=override):
+                        device = printer(model)
+                        device['pause_resume']['is_paused'] = True
+                        device['gcode_macro PAUSE'] = {
+                            'nozzle_target': 210., 'part_cooling': 0.5,
+                            'auxiliary_cooling': 0.,
+                        }
+                        device['box'] = {'data_ready': cfs, 'boxes': [1] if cfs else []}
+                        commands = render('macros.cfg', 'RESUME', device, override)
+                        setup = '_BOX_RESUME_PREPARE' if cfs else 'M109 S210.0'
+                        speed = ' VELOCITY=150' if override else ''
+                        self.assertIn(setup, commands)
+                        self.assertLess(commands.index(setup), commands.index(
+                            'FILAMENT_RETURN_FROM_PAUSE' + speed))
+                        self.assertEqual(commands[-3:], [
+                            'FILAMENT_RETURN_FROM_PAUSE' + speed,
+                            'RESUME_BASE' + speed,
+                            '_BOX_RESUME_COMMIT',
+                        ])
+
     def test_cancel_does_not_retract_twice_after_pause(self):
         device = printer('plus')
         device['print_stats']['state'] = 'paused'
