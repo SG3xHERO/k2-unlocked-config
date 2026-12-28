@@ -53,6 +53,10 @@ def printer(model, homed='xyz', cartographer=False):
                 'pause_retract_speed': 1800,
                 'pause_standby_temperature': 150},
     }
+    profile = configparser.RawConfigParser(inline_comment_prefixes=('#',))
+    profile.read(ROOT / 'models' / ('k2-' + model + '.cfg'))
+    for key in ('max_velocity', 'max_accel', 'square_corner_velocity', 'minimum_cruise_ratio'):
+        settings['printer'][key] = profile.getfloat('printer', key)
     if model == 'plus':
         settings['z_tilt'] = {}
     if cartographer:
@@ -175,6 +179,34 @@ class MacroRenderingTests(unittest.TestCase):
                     with self.subTest(model=model, scanner=scanner,
                                       homed=homed):
                         self._check_print_start(model, scanner, homed, params)
+
+    def test_print_start_resets_tuning_before_filament_checks(self):
+        for model, accel, ratio in (('plus', 30000, 0.5), ('pro', 20000, 0.0)):
+            with self.subTest(model=model):
+                device = printer(model)
+                device['virtual_sdcard']['file_path'] = 'cube.gcode'
+                device['box'] = {}
+                # Local limits must take precedence over the shipped values.
+                device['configfile']['settings']['printer'].update(
+                    max_velocity=620, square_corner_velocity=7)
+                commands = render('macros.cfg', 'START_PRINT', device,
+                                  {'BED_TEMP': '70', 'EXTRUDER_TEMP': '220'})
+                resets = ['M220 S100', 'M221 S100',
+                          f'SET_VELOCITY_LIMIT VELOCITY=620 ACCEL={accel}.0 '
+                          f'SQUARE_CORNER_VELOCITY=7 MINIMUM_CRUISE_RATIO={ratio}']
+                self.assertEqual([line for line in commands if line.startswith(
+                    ('M220 ', 'M221 ', 'SET_VELOCITY_LIMIT '))], resets)
+                self.assertLess(commands.index(resets[-1]),
+                                commands.index('CFS_READ_PRINT_SETTINGS SOURCE=AUTO'))
+
+    def test_resume_keeps_saved_tuning(self):
+        device = printer('plus')
+        device['pause_resume']['is_paused'] = True
+        device['gcode_macro PAUSE'] = dict(nozzle_target=0, part_cooling=0)
+        commands = render('macros.cfg', 'RESUME', device)
+        self.assertIn('RESUME_BASE', commands)
+        self.assertFalse(any(line.startswith(('M220 ', 'M221 ', 'SET_VELOCITY_LIMIT '))
+                             for line in commands))
 
     def test_print_start_resets_only_live_z_before_homing(self):
         for model in ('plus', 'pro'):
