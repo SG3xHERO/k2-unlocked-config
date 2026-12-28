@@ -703,6 +703,63 @@ class MacroRenderingTests(unittest.TestCase):
         self.assertIn('INFO Insufficient Z clearance to cross the bed',
                       commands)
 
+    def test_manual_exhaust_resets_at_shared_job_boundaries(self):
+        reset = 'SET_TEMPERATURE_FAN_MANUAL_SPEED TEMPERATURE_FAN=chamber_exhaust_fans SPEED=0'
+        target = 'SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_exhaust_fans TARGET=0'
+        for model in ('plus', 'pro'):
+            for cartographer in (False, True):
+                for cfs in (False, True):
+                    with self.subTest(model=model, cartographer=cartographer, cfs=cfs):
+                        device = printer(model, cartographer=cartographer)
+                        device['fan_generic auxiliary_fan'] = {'speed': 0.8}
+                        device['virtual_sdcard']['file_path'] = 'object.gcode'
+                        device['box'] = {'boxes': [{}] if cfs else [], 'data_ready': cfs,
+                                         'unload_after_print_enabled': cfs,
+                                         'loaded_slot': 1 if cfs else 16,
+                                         'slots': [{'index': 1, 'external': False},
+                                                   {'index': 16, 'external': True}]}
+                        device['heaters'] = {'available_heaters': [
+                            'extruder', 'heater_bed', 'heater_generic chamber_heater']}
+                        start = render('macros.cfg', 'START_PRINT', device,
+                                       {'BED_TEMP': '60', 'EXTRUDER_TEMP': '220'})
+                        self.assertEqual(start.count(reset), 1)
+                        self.assertLess(start.index(reset), start.index('CFS_READ_PRINT_SETTINGS SOURCE=AUTO'))
+                        self.assertLess(start.index(reset), start.index('HOME_FOR_PRINT'))
+                        self.assertNotIn(target, start)
+                        end = render('macros.cfg', 'END_PRINT', device)
+                        cleanup = next(line for line in end if line.startswith('PRINT_CLEANUP '))
+                        keep_hot = '1' if cfs else '0'
+                        self.assertEqual(cleanup, 'PRINT_CLEANUP KEEP_NOZZLE_HOT=' + keep_hot)
+                        self.assertNotIn(reset, end)
+                        cleanup_script = render('macros.cfg', 'PRINT_CLEANUP', device,
+                                                {'KEEP_NOZZLE_HOT': keep_hot})
+                        self.assertEqual(cleanup_script.count(reset), 1)
+                        self.assertLess(cleanup_script.index(target), cleanup_script.index(reset))
+                        self.assertLess(cleanup_script.index(reset), cleanup_script.index('M107'))
+                        for paused in (False, True):
+                            device['print_stats']['state'] = 'paused' if paused else 'printing'
+                            device['pause_resume']['is_paused'] = paused
+                            cancel = render('macros.cfg', 'CANCEL_PRINT', device)
+                            self.assertEqual(cancel.count('PRINT_CLEANUP'), 1)
+                            self.assertNotIn(reset, cancel)
+                        # Error handling uses exactly the same shared cleanup.
+                        self.assertEqual(model_config(model)['virtual_sdcard']['on_error_gcode'],
+                                         'PRINT_CLEANUP')
+                        device['gcode_macro PAUSE'] = dict(nozzle_target=0,
+                            part_cooling=0.4, auxiliary_cooling=0.8)
+                        self.assertNotIn(reset, render('macros.cfg', 'RESUME', device))
+                        device['pause_resume']['is_paused'] = False
+                        device['print_stats']['state'] = 'printing'
+                        self.assertNotIn(reset, render('macros.cfg', 'PAUSE', device))
+                        # A custom profile without the manual floor must still start
+                        # and clean up without calling an unregistered fan command.
+                        del device['configfile']['settings']['temperature_fan_manual_floor chamber_exhaust_fans']
+                        self.assertNotIn(reset, render('macros.cfg', 'START_PRINT', device,
+                                                      {'BED_TEMP': '60', 'EXTRUDER_TEMP': '220'}))
+                        cleanup_script = render('macros.cfg', 'PRINT_CLEANUP', device)
+                        self.assertNotIn(reset, cleanup_script)
+                        self.assertIn(target, cleanup_script)
+
     def test_print_end_uses_shared_cleanup_for_both_models(self):
         for model in ('plus', 'pro'):
             device = printer(model)
