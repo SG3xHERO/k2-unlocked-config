@@ -79,6 +79,8 @@ def printer(model, homed='xyz', cartographer=False):
         'k2_print_warmup': ('max_chamber_target', 'active_chamber_heat_threshold',
                             'idle_chamber_exhaust_target', 'chamber_exhaust_headroom'),
         'heater_bed': ('min_temp', 'max_temp'),
+        'heater_generic chamber_heater': ('max_temp',),
+        'temperature_fan chamber_fan': ('max_temp',),
         'extruder': ('min_temp', 'max_temp'),
         'box': ('pause_retract_length', 'pause_retract_speed',
                 'pause_standby_temperature', 'service_park_lift',
@@ -155,6 +157,28 @@ class MacroRenderingTests(unittest.TestCase):
                 params['EXTRUDER_TEMP'] = str(temperature + 1)
                 with self.assertRaisesRegex(ValueError, 'valid EXTRUDER_TEMP'):
                     render('macros.cfg', 'START_PRINT', device, params)
+
+    def test_canonical_chamber_fan_preserves_exhaust_and_heater_controls(self):
+        for model in ('plus', 'pro'):
+            for cartographer in (False, True):
+                with self.subTest(model=model, cartographer=cartographer):
+                    device = printer(model, cartographer=cartographer)
+                    settings = device['configfile']['settings']
+                    floor = settings['temperature_fan_manual_floor chamber_fan']
+                    self.assertEqual(floor['manual_fan'], 'chamber_exhaust_fan')
+                    self.assertIn('chamber_heater_circulation_fan chamber_heater_fan',
+                                  settings)
+                    for target, exhaust, heater in ((0, 35, 0), (35, 35, 0),
+                                                     (50, 52, 50)):
+                        commands = render('macros.cfg', 'M141', device, {'S': target})
+                        self.assertEqual(commands, [
+                            f'SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_fan TARGET={float(exhaust)}',
+                            f'SET_HEATER_TEMPERATURE HEATER=chamber_heater TARGET={float(heater) if heater else 0}',
+                        ])
+                    self.assertIn('WAIT_FOR_CHAMBER TARGET=50.0',
+                                  render('macros.cfg', 'M191', device, {'S': 50}))
+                    cleanup = render('macros.cfg', 'PRINT_CLEANUP', device)
+                    self.assertIn('SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_fan TARGET=0', cleanup)
 
     def test_file_start_routes_filament_source_for_both_models(self):
         for model in ('plus', 'pro'):
