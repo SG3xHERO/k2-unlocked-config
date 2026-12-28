@@ -1,0 +1,332 @@
+[
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "plus",
+    "case": "multi",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=157.187,146.187 PRINT_MAX=192.813,203.813",
+    "first_layer_xy": [
+      157.415,
+      146.415,
+      192.585,
+      203.585
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "d13229a12551ad6f5f936ace97e92870f71a66de125adee8407c2118d83bab08"
+  },
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "plus",
+    "case": "single",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=157.187,157.187 PRINT_MAX=192.813,192.813",
+    "first_layer_xy": [
+      157.422,
+      157.423,
+      192.585,
+      192.579
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "b574fe8a669fd85ebfe790d44a2ab53c588486310dba99ca98018c48bbe8a728"
+  },
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "plus",
+    "case": "support",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=157.187,161.059 PRINT_MAX=191.818,188.941",
+    "first_layer_xy": [
+      157.423,
+      161.288,
+      191.59,
+      188.713
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Gap infill",
+      "Inner wall",
+      "Outer wall",
+      "Skirt",
+      "Support"
+    ],
+    "gcode_sha256": "31d59e5a919187e6237d03c40bb92e29485125484506095881377913ccb1a191"
+  },
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "plus",
+    "case": "tower",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=157.187,146.187 PRINT_MAX=211.571,273.071",
+    "first_layer_xy": [
+      157.415,
+      146.415,
+      211.342,
+      272.842
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Prime tower",
+      "Skirt"
+    ],
+    "gcode_sha256": "ba56b1fc3ad9e0375474ece943fe7ebccb740b09c69df4249ccee2f06cda1352"
+  },
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "pro",
+    "case": "multi",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=132.187,121.187 PRINT_MAX=167.813,178.813",
+    "first_layer_xy": [
+      132.415,
+      121.415,
+      167.585,
+      178.585
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "9851d1371b3ba2796f18838e9631d18eda2212faff2e089a58f31d0ecaf43550"
+  },
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "pro",
+    "case": "single",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=132.187,132.187 PRINT_MAX=167.813,167.813",
+    "first_layer_xy": [
+      132.422,
+      132.423,
+      167.585,
+      167.579
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "13523fe2427840af3051240bffae9e657ef93d5c2ccf72967b5918828fae0995"
+  },
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "pro",
+    "case": "support",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=132.187,136.059 PRINT_MAX=166.818,163.941",
+    "first_layer_xy": [
+      132.423,
+      136.288,
+      166.59,
+      163.713
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Gap infill",
+      "Inner wall",
+      "Outer wall",
+      "Skirt",
+      "Support"
+    ],
+    "gcode_sha256": "0da1ec1b5d661bbf70acefa8a4482d14f4e345a977c24f7a248d2fd43ccb3cec"
+  },
+  {
+    "slicer": "Creality Print 7.3.3.6465",
+    "model": "pro",
+    "case": "tower",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=132.187,121.187 PRINT_MAX=211.571,273.071",
+    "first_layer_xy": [
+      132.415,
+      121.415,
+      211.342,
+      272.842
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Prime tower",
+      "Skirt"
+    ],
+    "gcode_sha256": "6b4f48e492a5532a0099bb85bfd984db26061fc684bf6b7b4f79360a3d832262"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "plus",
+    "case": "multi",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=146.544,157.544 PRINT_MAX=203.456,192.456",
+    "first_layer_xy": [
+      146.773,
+      157.767,
+      203.233,
+      192.233
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "f4d3c9aa36222148eb8e7c959ebd76883815dd2dc0bb0643666bdb15888a410b"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "plus",
+    "case": "single",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=157.544,157.544 PRINT_MAX=192.456,192.456",
+    "first_layer_xy": [
+      157.773,
+      157.774,
+      192.233,
+      192.227
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "b44c491187337096778550bdca723ece5309642ba92e1a9a8b231672acbd885a"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "plus",
+    "case": "support",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=157.544,161.538 PRINT_MAX=191.339,188.462",
+    "first_layer_xy": [
+      157.774,
+      161.761,
+      191.116,
+      188.239
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt",
+      "Support"
+    ],
+    "gcode_sha256": "f5a76cb58aa0464609cbb5620332d2ad2e934e8ca3453d2c65b8936cc4d61734"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "plus",
+    "case": "tower",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=146.544,157.544 PRINT_MAX=203.456,274.844",
+    "first_layer_xy": [
+      146.767,
+      157.767,
+      203.233,
+      274.62
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Prime tower",
+      "Skirt"
+    ],
+    "gcode_sha256": "8b053beb7220008cb192dbc1e1a94e3761b57bb64b83902130b99a245da1bedd"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "pro",
+    "case": "multi",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=121.544,132.544 PRINT_MAX=178.456,167.456",
+    "first_layer_xy": [
+      121.773,
+      132.767,
+      178.233,
+      167.233
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "b7a08f1e1247be3f82366ef8a9f71454df44ae3a918b4394d87666eeec174fd4"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "pro",
+    "case": "single",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=132.544,132.544 PRINT_MAX=167.456,167.456",
+    "first_layer_xy": [
+      132.773,
+      132.774,
+      167.233,
+      167.227
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt"
+    ],
+    "gcode_sha256": "0206a98df63c2dcebd90e9ca76b4d19e90e75afa2632eacf31759baafe44e743"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "pro",
+    "case": "support",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=132.544,136.538 PRINT_MAX=166.339,163.462",
+    "first_layer_xy": [
+      132.774,
+      136.761,
+      166.116,
+      163.239
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Skirt",
+      "Support"
+    ],
+    "gcode_sha256": "f38d8b30ffed29c84232db747b9b7d566d70fa869e497c77958175a9664b6421"
+  },
+  {
+    "slicer": "OrcaSlicer 2.5.4",
+    "model": "pro",
+    "case": "tower",
+    "start_print": "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 PRINT_MIN=121.544,132.544 PRINT_MAX=202.142,288.051",
+    "first_layer_xy": [
+      121.767,
+      132.767,
+      201.918,
+      287.828
+    ],
+    "features": [
+      "Bottom surface",
+      "Brim",
+      "Inner wall",
+      "Outer wall",
+      "Prime tower",
+      "Skirt"
+    ],
+    "gcode_sha256": "d055a3e270fe4a5da6e6779bac0b81bfcca4b88c56ac10463a5d4ede918c4807"
+  }
+]

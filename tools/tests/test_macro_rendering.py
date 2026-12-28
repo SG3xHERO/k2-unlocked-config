@@ -2,6 +2,7 @@
 
 import ast
 import configparser
+import json
 from pathlib import Path
 import unittest
 
@@ -246,40 +247,145 @@ class MacroRenderingTests(unittest.TestCase):
                                     commands.index('REPORT_PRINTING'))
 
     def test_print_mesh_selection_on_both_probes(self):
-        bounds = (15, 30, 75, 100)
-        baseline = {'default': {'mesh_params': {
-            'min_x': 5., 'min_y': 5., 'max_x': 295., 'max_y': 295.,
-        }}}
-        for scanner in (False, True):
-            device = printer('pro', cartographer=scanner)
-            device['configfile']['settings']['bed_mesh'] = {
-                'mesh_min': (5., 5.), 'mesh_max': (295., 295.),
-                'probe_count': (11, 11),
-            }
-            full = 'BED_MESH_CALIBRATE' + (' Z_PREPARED=1' if scanner else '')
-            partial = (
-                full +
-                ' MESH_MIN=10.0,25.0 MESH_MAX=80.0,105.0 PROBE_COUNT=4,4 SAVE_PROFILE=0'
-            )
-            narrow = (
-                full +
-                ' MESH_MIN=10.0,25.0 MESH_MAX=21.0,285.0 PROBE_COUNT=4,10 SAVE_PROFILE=0'
-            )
-            for calibrate, profiles, area, expected in (
-                (False, baseline, None, 'BED_MESH_PROFILE LOAD=default'),
-                (True, baseline, bounds, partial),
-                (True, baseline, (15, 30, 16, 280), narrow),
-                (False, {}, None, full),
-                (True, {}, bounds, full),
-                (True, baseline, None, full),
-                (True, baseline, (400, 400, 450, 450), full),
-            ):
-                with self.subTest(scanner=scanner, calibrate=calibrate, area=area):
-                    device['bed_mesh'] = {'profiles': profiles}
-                    device['virtual_sdcard'].update(calibrate=calibrate, print_bounds=area)
-                    self.assertEqual(
-                        render('macros.cfg', '_PREPARE_PRINT_MESH', device), [expected]
-                    )
+        # Captured from genuine CP 7.3.3.6465 and Orca 2.5.4 exports.
+        # XY values independently cover positive first-layer extrusion moves,
+        # including full-circle bounds of the encountered XY arcs.
+        fixtures = json.loads((Path(__file__).parent / 'fixtures' /
+                               'adaptive-print-bounds.json').read_text())
+        for model in ('plus', 'pro'):
+            profile = configparser.RawConfigParser(
+                strict=False, inline_comment_prefixes=('#',))
+            profile.read(ROOT / 'models' / ('k2-' + model + '.cfg'))
+            # Model geometry and shared probing settings are the installed profiles.
+            probe = configparser.RawConfigParser(
+                strict=False, inline_comment_prefixes=('#',))
+            probe.read(ROOT / 'prtouch.cfg')
+            for scanner in (False, True):
+                cfg = profile['bed_mesh']
+                if scanner:
+                    overlay = configparser.RawConfigParser(
+                        strict=False, inline_comment_prefixes=('#',))
+                    overlay.read(ROOT / 'models' / ('cartographer-k2-' + model + '.cfg'))
+                    cfg = overlay['bed_mesh']
+                mesh_min = tuple(map(float, cfg['mesh_min'].split(',')))
+                mesh_max = tuple(map(float, cfg['mesh_max'].split(',')))
+                probe_count = tuple(map(int, cfg['probe_count'].split(',')))
+                baseline = {'default': {'mesh_params': {
+                    'min_x': mesh_min[0], 'min_y': mesh_min[1],
+                    'max_x': mesh_max[0], 'max_y': mesh_max[1],
+                }}}
+                device = printer(model, cartographer=scanner)
+                device['configfile']['settings']['bed_mesh'] = {
+                    'mesh_min': mesh_min, 'mesh_max': mesh_max,
+                    'probe_count': probe_count,
+                    'adaptive_margin': probe['bed_mesh'].getfloat('adaptive_margin'),
+                    'algorithm': probe['bed_mesh']['algorithm'],
+                }
+                for axis in ('x', 'y'):
+                    stepper = profile['stepper_' + axis]
+                    device['toolhead'].setdefault('axis_minimum', {})[axis] = (
+                        stepper.getfloat('position_min', fallback=0.))
+                    device['toolhead']['axis_maximum'][axis] = (
+                        stepper.getfloat('position_max'))
+                full = 'BED_MESH_CALIBRATE' + (' Z_PREPARED=1' if scanner else '')
+                if scanner:
+                    count = '7,8' if model == 'plus' else '5,6'
+                    partial = (full + ' MESH_MIN=15.0,29.0 MESH_MAX=85.0,110.0'
+                               f' PROBE_COUNT={count} SAVE_PROFILE=0')
+                    limit, narrow_y = (290, 22) if model == 'plus' else (274, 15)
+                    narrow = (full + f' MESH_MIN=15.0,29.0 MESH_MAX=26.0,{float(limit)}'
+                              f' PROBE_COUNT=4,{narrow_y} SAVE_PROFILE=0')
+                else:
+                    count_y = 4 if model == 'plus' else 5
+                    partial = (full + ' MESH_MIN=5.0,20.0 MESH_MAX=85.0,110.0'
+                               f' PROBE_COUNT=4,{count_y} SAVE_PROFILE=0')
+                    narrow_y = 9 if model == 'plus' else 11
+                    narrow = (full + ' MESH_MIN=5.0,20.0 MESH_MAX=26.0,290.0'
+                              f' PROBE_COUNT=4,{narrow_y} SAVE_PROFILE=0')
+                bounds = {'PRINT_MIN': '15,30', 'PRINT_MAX': '75,100'}
+                no_mesh = 'INFO Measuring the full bed: no valid saved full-bed mesh.'
+                no_bounds = ('INFO Measuring the full bed: no valid first-layer '
+                             'bounds from START_PRINT.')
+                for calibrate, profiles, area, expected in (
+                    (False, baseline, {}, ['BED_MESH_PROFILE LOAD=default']),
+                    (False, baseline, bounds, ['BED_MESH_PROFILE LOAD=default']),
+                    (True, baseline, bounds, [partial]),
+                    (True, baseline, {'PRINT_MIN': '15,30', 'PRINT_MAX': '16,280'}, [narrow]),
+                    (False, {}, {}, [no_mesh, full]),
+                    (True, {}, bounds, [no_mesh, full]),
+                    (True, {'default': {'mesh_params': {
+                        'min_x': 20., 'min_y': 20., 'max_x': 80., 'max_y': 80.,
+                    }}}, bounds, [no_mesh, full]),
+                    (True, baseline, {}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': 'bad,30', 'PRINT_MAX': '75,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30,40', 'PRINT_MAX': '75,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': 'nan,30', 'PRINT_MAX': '75,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30', 'PRINT_MAX': 'inf,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '75,30', 'PRINT_MAX': '15,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30', 'PRINT_MAX': '15,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '400,400', 'PRINT_MAX': '450,450'}, [no_bounds, full]),
+                ):
+                    with self.subTest(model=model, scanner=scanner,
+                                      calibrate=calibrate, area=area):
+                        device['bed_mesh'] = {'profiles': profiles}
+                        # Legacy metadata must not override the slicer pair.
+                        device['virtual_sdcard'].update(
+                            calibrate=calibrate, print_bounds=(15, 30, 75, 100))
+                        start = render('macros.cfg', 'START_PRINT', device, {
+                            'BED_TEMP': '70', 'EXTRUDER_TEMP': '220', **area})
+                        mesh_cmd = next(line for line in start
+                                        if line.startswith('_PREPARE_PRINT_MESH'))
+                        mesh_params = dict(item.split('=', 1)
+                                           for item in mesh_cmd.split()[1:])
+                        self.assertEqual(
+                            render('macros.cfg', '_PREPARE_PRINT_MESH',
+                                   device, mesh_params), expected)
+
+                for fixture in (f for f in fixtures if f['model'] == model):
+                    with self.subTest(model=model, scanner=scanner,
+                                      slicer=fixture['slicer'], case=fixture['case']):
+                        sliced_params = dict(item.split('=', 1) for item in
+                                             fixture['start_print'].split()[1:])
+                        device['bed_mesh'] = {'profiles': baseline}
+                        device['virtual_sdcard']['calibrate'] = True
+                        start = render('macros.cfg', 'START_PRINT', device, sliced_params)
+                        mesh_cmd = next(line for line in start
+                                        if line.startswith('_PREPARE_PRINT_MESH'))
+                        mesh_params = dict(item.split('=', 1)
+                                           for item in mesh_cmd.split()[1:])
+                        commands = render('macros.cfg', '_PREPARE_PRINT_MESH',
+                                          device, mesh_params)
+                        self.assertEqual(len(commands), 1)
+                        actual_mesh = dict(item.split('=', 1)
+                                           for item in commands[0].split()[1:])
+                        self.assertEqual(actual_mesh['SAVE_PROFILE'], '0')
+                        self.assertEqual(actual_mesh.get('Z_PREPARED'),
+                                         '1' if scanner else None)
+                        lower = tuple(map(float, actual_mesh['MESH_MIN'].split(',')))
+                        upper = tuple(map(float, actual_mesh['MESH_MAX'].split(',')))
+                        observed = fixture['first_layer_xy']
+                        for axis in (0, 1):
+                            # The scanner may not physically reach the entire
+                            # print area, even when probing its full saved grid.
+                            self.assertLessEqual(lower[axis],
+                                                 max(mesh_min[axis], observed[axis]))
+                            self.assertGreaterEqual(upper[axis],
+                                                    min(mesh_max[axis], observed[axis + 2]))
+                            self.assertGreaterEqual(lower[axis], mesh_min[axis])
+                            self.assertLessEqual(upper[axis], mesh_max[axis])
+                        if scanner:
+                            scan = render('cartographer-macros.cfg', 'BED_MESH_CALIBRATE',
+                                          device, actual_mesh)
+                            forwarded = next(line for line in scan
+                                             if line.startswith('_RUN_CARTOGRAPHER_MESH'))
+                            scan_params = dict(item.split('=', 1)
+                                               for item in forwarded.split()[1:])
+                            self.assertEqual(scan_params, {
+                                key: value for key, value in actual_mesh.items()
+                                if key != 'Z_PREPARED'
+                            })
+                        self.assertEqual(device['bed_mesh']['profiles'], baseline)
 
     def test_auto_scrub_profiles_and_cartographer_reference(self):
         for model, size, bounds, zone in (
