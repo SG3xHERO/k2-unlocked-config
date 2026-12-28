@@ -2,6 +2,7 @@
 
 import ast
 import configparser
+import json
 from pathlib import Path
 import unittest
 
@@ -33,40 +34,88 @@ def render(path, name, printer, params=None):
             if line.strip() and not line.lstrip().startswith('#')]
 
 
+def model_config(model, cartographer=False):
+    """Read model and shared includes in the order used by the installed profile."""
+    config = configparser.RawConfigParser(
+        strict=False, inline_comment_prefixes=('#',))
+
+    def read(path):
+        source = configparser.RawConfigParser(
+            strict=False, inline_comment_prefixes=('#',))
+        with (ROOT / path).open() as handle:
+            source.read_file(handle)
+        for section in source.sections():
+            if section.startswith('include '):
+                read(section.removeprefix('include '))
+            else:
+                if not config.has_section(section):
+                    config.add_section(section)
+                for key, value in source[section].items():
+                    config[section][key] = value
+
+    read(f'models/k2-{model}.cfg')
+    if cartographer:
+        # The enabled local override includes the installed model-specific file.
+        read(f'models/cartographer-k2-{model}.cfg')
+    return config
+
+
 def printer(model, homed='xyz', cartographer=False):
-    config = configparser.RawConfigParser(strict=False)
-    config.read(ROOT / 'macros.cfg')
+    config = model_config(model, cartographer)
     separation = {
         name.removeprefix('variable_'): ast.literal_eval(value)
         for name, value in config['gcode_macro _SEPARATE_FROM_PRINT'].items()
         if name.startswith('variable_')
     }
-    settings = {
-        'k2_homing_sequence': {'probe_max_temperature': 150, 'xy_service_speed': 120},
-        'printer': {'max_z_velocity': 30 if model == 'plus' else 10},
-        'z_align': {'rise_slow_speed': 10 if model == 'plus' else 5},
-        'resonance_tester': {'probe_points': ((175., 175., 100.),)},
-        'k2_print_warmup': {'max_chamber_target': 60},
-        'heater_bed': {'max_temp': 120},
-        'extruder': {'min_extrude_temp': 170, 'max_temp': 300},
-        'box': {'pause_retract_length': 2,
-                'pause_retract_speed': 1800,
-                'pause_standby_temperature': 150},
+    # Represent configfile.settings with the types returned by the corresponding
+    # Klipper config accessors; only options read by the rendered macros need
+    # typed values. Unspecified driver defaults are derived below.
+    settings = {section: dict(config[section]) for section in config.sections()}
+    numeric_options = {
+        'k2_homing_sequence': ('probe_max_temperature', 'clearance'),
+        'printer': ('max_z_velocity', 'max_velocity', 'max_accel',
+                    'square_corner_velocity', 'minimum_cruise_ratio'),
+        'z_align': ('rise_slow_speed',),
+        'k2_print_warmup': ('max_chamber_target', 'active_chamber_heat_threshold',
+                            'idle_chamber_exhaust_target', 'chamber_exhaust_headroom'),
+        'heater_bed': ('min_temp', 'max_temp'),
+        'extruder': ('min_temp', 'max_temp'),
+        'box': ('pause_retract_length', 'pause_retract_speed',
+                'pause_standby_temperature', 'service_park_lift',
+                'service_park_z_speed', 'manual_purge_max_length'),
+        'bed_mesh': ('horizontal_move_z', 'adaptive_margin'),
+        'extended_zone_transform': ('standard_y_max',),
     }
-    profile = configparser.RawConfigParser(inline_comment_prefixes=('#',))
-    profile.read(ROOT / 'models' / ('k2-' + model + '.cfg'))
-    for key in ('max_velocity', 'max_accel', 'square_corner_velocity', 'minimum_cruise_ratio'):
-        settings['printer'][key] = profile.getfloat('printer', key)
-    if model == 'plus':
-        settings['z_tilt'] = {}
-    if cartographer:
-        settings['cartographer'] = {}
+    for section, keys in numeric_options.items():
+        for key in keys:
+            settings[section][key] = config.getfloat(section, key)
+
+    def point(section, key, convert=float):
+        return tuple(convert(value.strip()) for value in config[section][key].split(','))
+
+    for key in ('mesh_min', 'mesh_max', 'zero_reference_position'):
+        settings['bed_mesh'][key] = point('bed_mesh', key)
+    settings['bed_mesh']['probe_count'] = point('bed_mesh', 'probe_count', int)
+    settings['resonance_tester']['probe_points'] = (
+        point('resonance_tester', 'probe_points'),)
+    # klippy/extras/heaters.py defaults to 170 C; k2_homing_sequence.py derives
+    # the service speed from the slower configured XY homing speed.
+    settings['extruder']['min_extrude_temp'] = config.getfloat(
+        'extruder', 'min_extrude_temp', fallback=170.)
+    settings['k2_homing_sequence']['xy_service_speed'] = config.getfloat(
+        'k2_homing_sequence', 'xy_service_speed', fallback=min(
+            config.getfloat('stepper_' + axis, 'homing_speed') for axis in 'xy'))
+    maximum = {axis: config.getfloat('stepper_' + axis, 'position_max')
+               for axis in 'xyz'}
+    minimum = {axis: config.getfloat('stepper_' + axis, 'position_min')
+               for axis in 'xyz'}
+    center = point('prtouch', 'home_xy')
     return {
         'gcode': {'commands': {'PREPARE_PRINT_Z': {}}},
         'configfile': {'settings': settings},
         'toolhead': {'homed_axes': homed,
-                     'position': {'x': 175, 'y': 175, 'z': 10},
-                     'axis_maximum': {'x': 352.5, 'y': 355, 'z': 352.5}},
+                     'position': {'x': center[0], 'y': center[1], 'z': 10},
+                     'axis_minimum': minimum, 'axis_maximum': maximum},
         'extruder': {'temperature': 25, 'target': 0,
                      'can_extrude': False},
         'virtual_sdcard': {'file_path': ''},
@@ -80,6 +129,47 @@ def printer(model, homed='xyz', cartographer=False):
 
 
 class MacroRenderingTests(unittest.TestCase):
+    def test_model_profiles_supply_real_macro_limits(self):
+        for model, limits, center, temperature in (
+                ('plus', (352.5, 400., 352.5), 175., 350.),
+                ('pro', (302., 302., 302.5), 150., 300.)):
+            with self.subTest(model=model):
+                device = printer(model)
+                head = device['toolhead']
+                settings = device['configfile']['settings']
+                self.assertEqual(tuple(head['axis_maximum'][a] for a in 'xyz'), limits)
+                self.assertEqual((head['position']['x'], head['position']['y']),
+                                 (center, center))
+                self.assertEqual(settings['extruder']['max_temp'], temperature)
+                self.assertEqual('z_tilt' in settings, model == 'plus')
+                self.assertEqual(settings['box']['pause_retract_length'], 2.)
+                self.assertEqual(settings['box']['pause_retract_speed'], 360.)
+                self.assertEqual(settings['box']['pause_standby_temperature'], 140.)
+                device['extruder'].update(target=220, can_extrude=True)
+                pause = render('macros.cfg', 'PAUSE', device)
+                self.assertIn('M104 S140.0', pause)
+                self.assertIn('G1 E-2.0 F360.0', pause)
+                params = {'BED_TEMP': '60', 'EXTRUDER_TEMP': str(temperature)}
+                self.assertIn(f'M109 S{temperature}',
+                              render('macros.cfg', 'START_PRINT', device, params))
+                params['EXTRUDER_TEMP'] = str(temperature + 1)
+                with self.assertRaisesRegex(ValueError, 'valid EXTRUDER_TEMP'):
+                    render('macros.cfg', 'START_PRINT', device, params)
+
+    def test_file_start_routes_filament_source_for_both_models(self):
+        for model in ('plus', 'pro'):
+            for source in ('AUTO', 'EXTERNAL'):
+                with self.subTest(model=model, source=source):
+                    device = printer(model)
+                    device['box'] = {'boxes': [] if source == 'EXTERNAL' else [{}]}
+                    device['virtual_sdcard']['file_path'] = 'object.gcode'
+                    params = {'BED_TEMP': '60', 'EXTRUDER_TEMP': '220',
+                              'FILAMENT_SOURCE': source}
+                    commands = render('macros.cfg', 'START_PRINT', device, params)
+                    self.assertLess(
+                        commands.index(f'CFS_READ_PRINT_SETTINGS SOURCE={source}'),
+                        commands.index('HOME_FOR_PRINT'))
+
     def test_idle_timeout_preserves_paused_print(self):
         for model in ('plus', 'pro'):
             profile = configparser.RawConfigParser(
@@ -124,7 +214,7 @@ class MacroRenderingTests(unittest.TestCase):
                 device['print_stats']['state'] = 'standby'
                 commands = render('calibration.cfg', 'INPUT_SHAPING', device)
                 self.assertEqual(commands,
-                                 ['G90', f'G0 Z100.0 F{1800 if model == "plus" else 600}', 'SHAPER_CALIBRATE'])
+                                 ['G90', f'G0 Z100.0 F{1800.0 if model == "plus" else 600.0}', 'SHAPER_CALIBRATE'])
                 config = configparser.RawConfigParser(strict=False)
                 config.read(ROOT / 'models' / ('k2-' + model + '.cfg'))
                 point = config['resonance_tester']['probe_points'].split(',')
@@ -232,7 +322,7 @@ class MacroRenderingTests(unittest.TestCase):
                     continue
                 with self.subTest(section=section):
                     self.assertNotIn('SET_GCODE_OFFSET', config[section]['gcode'])
-                    self.assertNotIn('START_PRINT', config[section]['gcode'])
+                    self.assertNotRegex(config[section]['gcode'], r'(?im)^\s*START_PRINT\b')
 
     def test_print_start_always_uses_current_commands(self):
         for model in ('plus', 'pro'):
@@ -283,7 +373,7 @@ class MacroRenderingTests(unittest.TestCase):
         mesh = '_PREPARE_PRINT_MESH'
         self.assertEqual(commands[commands.index(prepare) + 1], mesh)
         self.assertEqual(commands[commands.index(mesh) + 1:][:2],
-                         ['PARK', 'M109 S220.0'])
+                         ['PARK MIN_Z=5.0 LIFT=0', 'M109 S220.0'])
         self.assertEqual(commands[-2:],
                          ['PRINT_WATCH_START', 'REPORT_PRINTING'])
         self.assertLess(commands.index('M109 S220.0'),
@@ -304,40 +394,119 @@ class MacroRenderingTests(unittest.TestCase):
                                     commands.index('REPORT_PRINTING'))
 
     def test_print_mesh_selection_on_both_probes(self):
-        bounds = (15, 30, 75, 100)
-        baseline = {'default': {'mesh_params': {
-            'min_x': 5., 'min_y': 5., 'max_x': 295., 'max_y': 295.,
-        }}}
-        for scanner in (False, True):
-            device = printer('pro', cartographer=scanner)
-            device['configfile']['settings']['bed_mesh'] = {
-                'mesh_min': (5., 5.), 'mesh_max': (295., 295.),
-                'probe_count': (11, 11),
-            }
-            full = 'BED_MESH_CALIBRATE' + (' Z_PREPARED=1' if scanner else '')
-            partial = (
-                full +
-                ' MESH_MIN=10.0,25.0 MESH_MAX=80.0,105.0 PROBE_COUNT=4,4 SAVE_PROFILE=0'
-            )
-            narrow = (
-                full +
-                ' MESH_MIN=10.0,25.0 MESH_MAX=21.0,285.0 PROBE_COUNT=4,10 SAVE_PROFILE=0'
-            )
-            for calibrate, profiles, area, expected in (
-                (False, baseline, None, 'BED_MESH_PROFILE LOAD=default'),
-                (True, baseline, bounds, partial),
-                (True, baseline, (15, 30, 16, 280), narrow),
-                (False, {}, None, full),
-                (True, {}, bounds, full),
-                (True, baseline, None, full),
-                (True, baseline, (400, 400, 450, 450), full),
-            ):
-                with self.subTest(scanner=scanner, calibrate=calibrate, area=area):
-                    device['bed_mesh'] = {'profiles': profiles}
-                    device['virtual_sdcard'].update(calibrate=calibrate, print_bounds=area)
-                    self.assertEqual(
-                        render('macros.cfg', '_PREPARE_PRINT_MESH', device), [expected]
-                    )
+        # Captured from genuine CP 7.3.3.6465 and Orca 2.5.4 exports.
+        # XY values independently cover positive first-layer extrusion moves,
+        # including full-circle bounds of the encountered XY arcs.
+        fixtures = json.loads((Path(__file__).parent / 'fixtures' /
+                               'adaptive-print-bounds.json').read_text())
+        for model in ('plus', 'pro'):
+            for scanner in (False, True):
+                # Use the same installed-profile fixture as every other macro test.
+                device = printer(model, cartographer=scanner)
+                mesh = device['configfile']['settings']['bed_mesh']
+                mesh_min, mesh_max = mesh['mesh_min'], mesh['mesh_max']
+                baseline = {'default': {'mesh_params': dict(zip(
+                    ('min_x', 'min_y', 'max_x', 'max_y'),
+                    (*mesh_min, *mesh_max)))}}
+                full = 'BED_MESH_CALIBRATE' + (' Z_PREPARED=1' if scanner else '')
+                if scanner:
+                    count = '7,8' if model == 'plus' else '5,6'
+                    partial = (full + ' MESH_MIN=15.0,29.0 MESH_MAX=85.0,110.0'
+                               f' PROBE_COUNT={count} SAVE_PROFILE=0')
+                    limit, narrow_y = (290, 22) if model == 'plus' else (274, 15)
+                    narrow = (full + f' MESH_MIN=15.0,29.0 MESH_MAX=26.0,{float(limit)}'
+                              f' PROBE_COUNT=4,{narrow_y} SAVE_PROFILE=0')
+                else:
+                    count_y = 4 if model == 'plus' else 5
+                    partial = (full + ' MESH_MIN=5.0,20.0 MESH_MAX=85.0,110.0'
+                               f' PROBE_COUNT=4,{count_y} SAVE_PROFILE=0')
+                    narrow_y = 9 if model == 'plus' else 11
+                    narrow = (full + ' MESH_MIN=5.0,20.0 MESH_MAX=26.0,290.0'
+                              f' PROBE_COUNT=4,{narrow_y} SAVE_PROFILE=0')
+                bounds = {'PRINT_MIN': '15,30', 'PRINT_MAX': '75,100'}
+                no_mesh = 'INFO Measuring the full bed: no valid saved full-bed mesh.'
+                no_bounds = ('INFO Measuring the full bed: no valid first-layer '
+                             'bounds from START_PRINT.')
+                for calibrate, profiles, area, expected in (
+                    (False, baseline, {}, ['BED_MESH_PROFILE LOAD=default']),
+                    (False, baseline, bounds, ['BED_MESH_PROFILE LOAD=default']),
+                    (True, baseline, bounds, [partial]),
+                    (True, baseline, {'PRINT_MIN': '15,30', 'PRINT_MAX': '16,280'}, [narrow]),
+                    (False, {}, {}, [no_mesh, full]),
+                    (True, {}, bounds, [no_mesh, full]),
+                    (True, {'default': {'mesh_params': {
+                        'min_x': 20., 'min_y': 20., 'max_x': 80., 'max_y': 80.,
+                    }}}, bounds, [no_mesh, full]),
+                    (True, baseline, {}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': 'bad,30', 'PRINT_MAX': '75,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30,40', 'PRINT_MAX': '75,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': 'nan,30', 'PRINT_MAX': '75,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30', 'PRINT_MAX': 'inf,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '75,30', 'PRINT_MAX': '15,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '15,30', 'PRINT_MAX': '15,100'}, [no_bounds, full]),
+                    (True, baseline, {'PRINT_MIN': '400,400', 'PRINT_MAX': '450,450'}, [no_bounds, full]),
+                ):
+                    with self.subTest(model=model, scanner=scanner,
+                                      calibrate=calibrate, area=area):
+                        device['bed_mesh'] = {'profiles': profiles}
+                        # Legacy metadata must not override the slicer pair.
+                        device['virtual_sdcard'].update(
+                            calibrate=calibrate, print_bounds=(15, 30, 75, 100))
+                        start = render('macros.cfg', 'START_PRINT', device, {
+                            'BED_TEMP': '70', 'EXTRUDER_TEMP': '220', **area})
+                        mesh_cmd = next(line for line in start
+                                        if line.startswith('_PREPARE_PRINT_MESH'))
+                        mesh_params = dict(item.split('=', 1)
+                                           for item in mesh_cmd.split()[1:])
+                        self.assertEqual(
+                            render('macros.cfg', '_PREPARE_PRINT_MESH',
+                                   device, mesh_params), expected)
+
+                for fixture in (f for f in fixtures if f['model'] == model):
+                    with self.subTest(model=model, scanner=scanner,
+                                      slicer=fixture['slicer'], case=fixture['case']):
+                        sliced_params = dict(item.split('=', 1) for item in
+                                             fixture['start_print'].split()[1:])
+                        device['bed_mesh'] = {'profiles': baseline}
+                        device['virtual_sdcard']['calibrate'] = True
+                        start = render('macros.cfg', 'START_PRINT', device, sliced_params)
+                        mesh_cmd = next(line for line in start
+                                        if line.startswith('_PREPARE_PRINT_MESH'))
+                        mesh_params = dict(item.split('=', 1)
+                                           for item in mesh_cmd.split()[1:])
+                        commands = render('macros.cfg', '_PREPARE_PRINT_MESH',
+                                          device, mesh_params)
+                        self.assertEqual(len(commands), 1)
+                        actual_mesh = dict(item.split('=', 1)
+                                           for item in commands[0].split()[1:])
+                        self.assertEqual(actual_mesh['SAVE_PROFILE'], '0')
+                        self.assertEqual(actual_mesh.get('Z_PREPARED'),
+                                         '1' if scanner else None)
+                        lower = tuple(map(float, actual_mesh['MESH_MIN'].split(',')))
+                        upper = tuple(map(float, actual_mesh['MESH_MAX'].split(',')))
+                        observed = fixture['first_layer_xy']
+                        for axis in (0, 1):
+                            # The scanner may not physically reach the entire
+                            # print area, even when probing its full saved grid.
+                            self.assertLessEqual(lower[axis],
+                                                 max(mesh_min[axis], observed[axis]))
+                            self.assertGreaterEqual(upper[axis],
+                                                    min(mesh_max[axis], observed[axis + 2]))
+                            self.assertGreaterEqual(lower[axis], mesh_min[axis])
+                            self.assertLessEqual(upper[axis], mesh_max[axis])
+                        if scanner:
+                            scan = render('cartographer-macros.cfg', 'BED_MESH_CALIBRATE',
+                                          device, actual_mesh)
+                            forwarded = next(line for line in scan
+                                             if line.startswith('_RUN_CARTOGRAPHER_MESH'))
+                            scan_params = dict(item.split('=', 1)
+                                               for item in forwarded.split()[1:])
+                            self.assertEqual(scan_params, {
+                                key: value for key, value in actual_mesh.items()
+                                if key != 'Z_PREPARED'
+                            })
+                        self.assertEqual(device['bed_mesh']['profiles'], baseline)
 
     def test_auto_scrub_profiles_and_cartographer_reference(self):
         for model, size, bounds, zone in (
@@ -359,13 +528,12 @@ class MacroRenderingTests(unittest.TestCase):
             self.assertLess(size - bounds[1], zone[2])
             device = printer(model, cartographer=True)
             device['print_stats']['state'] = 'standby'
-            ref = size // 2
-            device['configfile']['settings']['bed_mesh'] = {
-                'zero_reference_position': (ref, ref), 'horizontal_move_z': 5}
+            ref = size / 2
             commands = render('cartographer-macros.cfg',
                               'CARTOGRAPHER_NOZZLE_CALIBRATE', device)
             self.assertEqual(commands[commands.index('G28 X Y Z') + 1:-1], [
-                f'G1 Z5 F{600 if model == "plus" else 300}', f'G1 X{ref} Y{ref} F7200',
+                f'G1 Z5.0 F{600.0 if model == "plus" else 300.0}',
+                f'G1 X{ref} Y{ref} F7200.0',
                 'HOME_Z_PRECISE CURRENT_XY=1 CLEAN=1 SCAN_REFERENCE=1',
                 'CARTOGRAPHER_SCAN_CALIBRATE METHOD=reference'])
             self.assertEqual(render('cartographer-macros.cfg',
@@ -405,6 +573,29 @@ class MacroRenderingTests(unittest.TestCase):
                     [f'INFO {verb} the bed surface to build the bed mesh.',
                      f'_CARTOGRAPHER_MESH_BASE {expected_args}'])
 
+    def test_print_start_reuses_mesh_clearance(self):
+        for model in ('plus', 'pro'):
+            device = printer(model, cartographer=True)
+            settings = device['configfile']['settings']
+            clearance = settings['k2_homing_sequence']['clearance']
+            self.assertEqual(clearance, 5.0)
+            self.assertEqual(settings['bed_mesh']['horizontal_move_z'], clearance)
+            device['box'] = {}
+            for z, minimum in ((clearance, clearance), (10, clearance), (3, 7.0)):
+                with self.subTest(model=model, z=z, minimum=minimum):
+                    settings['k2_homing_sequence']['clearance'] = minimum
+                    start = render('macros.cfg', 'START_PRINT', device,
+                                   {'BED_TEMP': '70', 'EXTRUDER_TEMP': '220'})
+                    park = start[start.index('_PREPARE_PRINT_MESH') + 1]
+                    device['toolhead']['position']['z'] = z
+                    device['gcode_move'] = {'gcode_position': {'z': z}}
+                    params = dict(arg.split('=') for arg in park.split()[1:])
+                    moves = render('macros.cfg', 'PARK', device, params)
+                    self.assertEqual(moves[-2:], ['BOX_GO_TO_WASTEBIN', 'M400'])
+                    expected = ['G1 Z7.0'] if z < minimum else []
+                    self.assertEqual([line.split(' F')[0] for line in moves
+                                      if line.startswith('G1 Z')], expected)
+
     def test_park_lifts_in_gcode_coordinates_with_z_offset(self):
         device = printer('plus')
         device['box'] = {}
@@ -424,14 +615,12 @@ class MacroRenderingTests(unittest.TestCase):
                 device = printer(model)
                 device['box'] = {}
                 device['toolhead'].update(
-                    position={'z': 5}, axis_maximum={'z': 350})
+                    position={'z': 5})
                 device['gcode_move'] = {'gcode_position': {'z': 3}}
-                device['configfile']['settings']['box'] = {
-                    'service_park_lift': 5, 'service_park_z_speed': 600}
                 commands = render('macros.cfg', 'PARK', device,
                                   {'LOCATION': 'HERE', 'MIN_Z': '100',
                                    'LIFT': '10'})
-                self.assertEqual(commands, ['G90', 'G1 Z13.0 F600', f'G1 Z98.0 F{1800 if model == "plus" else 600}', 'M400'])
+                self.assertEqual(commands, ['G90', 'G1 Z13.0 F300.0', f'G1 Z98.0 F{1800.0 if model == "plus" else 600.0}', 'M400'])
 
     def test_clear_park_uses_custom_limit_and_never_raises_the_bed(self):
         device = printer('pro')
@@ -450,7 +639,7 @@ class MacroRenderingTests(unittest.TestCase):
         device = printer('pro')
         device['print_stats']['state'] = 'standby'
         device['toolhead']['position']['z'] = 150
-        self.assertIn('G0 Z100.0 F300',
+        self.assertIn('G0 Z100.0 F300.0',
                       render('calibration.cfg', 'INPUT_SHAPING', device))
 
     def test_custom_park_height_applies_to_finish_cancel_and_purge(self):
@@ -494,8 +683,6 @@ class MacroRenderingTests(unittest.TestCase):
         for model in ('plus', 'pro'):
             device = printer(model)
             device['box'] = {'unload_after_print_enabled': False}
-            device['toolhead'].update(
-                position={'z': 10}, axis_maximum={'z': 350})
             self.assertEqual(render('macros.cfg', 'END_PRINT', device), [
                 'M400', 'PRINT_WATCH_END', 'PRINT_CLEANUP KEEP_NOZZLE_HOT=0',
                 '_RETRACT_FINISHED_PRINT',
@@ -521,7 +708,7 @@ class MacroRenderingTests(unittest.TestCase):
         device['extruder']['can_extrude'] = True
         self.assertEqual(render('macros.cfg', '_PARK_AFTER_PRINT', device,
                                 {'SERVICE': '0', 'RETRACT': '1'}), [
-            'M83', 'G1 E-3 F1800', 'PARK LOCATION=HERE MIN_Z=100 LIFT=10'])
+            'M83', 'G1 E-3 F360.0', 'PARK LOCATION=HERE MIN_Z=100 LIFT=10'])
         device['box']['loaded_slot'] = 16
         commands = render('macros.cfg', 'END_PRINT', device)
         self.assertEqual(commands[-1],
@@ -543,9 +730,6 @@ class MacroRenderingTests(unittest.TestCase):
                             position={'z': z}, axis_maximum={'z': maximum})
                         device['gcode_move'] = {'gcode_position': {'z': z - 2}}
                         device['extruder']['can_extrude'] = True
-                        device['configfile']['settings']['box'].update(
-                            service_park_lift=5, service_park_z_speed=300,
-                            pause_retract_speed=360)
                         device['box'] = {
                             'unload_after_print_enabled': True,
                             'loaded_slot': loaded,
@@ -563,7 +747,7 @@ class MacroRenderingTests(unittest.TestCase):
                                 expected_separation.extend(
                                     ['G1 Z0.4 F600', '_DETACH_FROM_PRINT'])
                             expected_separation.extend(
-                                [f'G1 Z{lift - initial} F{1800 if model == "plus" else 600}', 'M400'])
+                                [f'G1 Z{lift - initial} F{1800.0 if model == "plus" else 600.0}', 'M400'])
                         self.assertEqual(separation, expected_separation)
                         self.assertEqual(render('macros.cfg',
                                                 '_RETRACT_FINISHED_PRINT',
@@ -626,12 +810,7 @@ class MacroRenderingTests(unittest.TestCase):
                     (20., 10., 'xy', None)):
                 with self.subTest(model=model, x=x, y=y, homed=homed):
                     device = printer(model, homed=homed)
-                    device['toolhead'].update(
-                        position={'x': x, 'y': y, 'z': 12.},
-                        axis_minimum={'x': -4., 'y': -6.},
-                        axis_maximum={'x': x_max, 'y': y_max})
-                    device['configfile']['settings']['extended_zone_transform'] = {
-                        'standard_y_max': y_max}
+                    device['toolhead']['position'] = {'x': x, 'y': y, 'z': 12.}
                     commands = render('macros.cfg', '_DETACH_FROM_PRINT',
                                       device)
                     self.assertEqual(commands,
@@ -647,7 +826,7 @@ class MacroRenderingTests(unittest.TestCase):
         self.assertEqual(render('macros.cfg', '_SEPARATE_FROM_PRINT',
                                 device), ['G91', 'G1 Z0.4 F600',
                                           '_DETACH_FROM_PRINT',
-                                          'G1 Z9.6 F1800', 'M400'])
+                                          'G1 Z9.6 F1800.0', 'M400'])
 
     def test_finish_separation_skips_unhomed_axes(self):
         device = printer('pro', homed='xy')
@@ -702,8 +881,8 @@ class MacroRenderingTests(unittest.TestCase):
         device['extruder'].update(can_extrude=True, target=220)
         paused = render('macros.cfg', 'PAUSE', device)
         self.assertLess(paused.index('PAUSE_BASE'),
-                        paused.index('G1 E-2 F1800'))
-        self.assertLess(paused.index('G1 E-2 F1800'),
+                        paused.index('G1 E-2.0 F360.0'))
+        self.assertLess(paused.index('G1 E-2.0 F360.0'),
                         paused.index('_SEPARATE_FROM_PRINT'))
         self.assertLess(paused.index('_SEPARATE_FROM_PRINT'),
                         paused.index('PARK LIFT=0'))
@@ -712,6 +891,43 @@ class MacroRenderingTests(unittest.TestCase):
             'INFO Canceling the print.', 'CANCEL_PRINT_BASE',
             'TURN_OFF_HEATERS', 'M400', 'PRINT_CLEANUP',
             '_PARK_AFTER_PRINT SERVICE=1 RETRACT=1 SEPARATE=1'])
+
+    def test_resume_travel_matches_service_speed_on_both_models(self):
+        shared = configparser.RawConfigParser(
+            strict=False, inline_comment_prefixes=('#',))
+        shared.read(ROOT / 'cfs.cfg')
+        travel = shared['box'].getfloat('travel_velocity') / 60.
+        for model in ('plus', 'pro'):
+            profile = configparser.RawConfigParser(
+                strict=False, inline_comment_prefixes=('#',))
+            profile.read(ROOT / 'models' / ('k2-' + model + '.cfg'))
+            velocity = profile['pause_resume'].getfloat('recover_velocity')
+            self.assertEqual(velocity, 300.)
+            self.assertEqual(velocity, travel)
+            self.assertLessEqual(velocity, profile['printer'].getfloat('max_velocity'))
+            self.assertEqual(profile['printer'].getfloat('max_z_velocity'),
+                             30. if model == 'plus' else 10.)
+            for cfs in (False, True):
+                for override in ({}, {'VELOCITY': '150'}):
+                    with self.subTest(model=model, cfs=cfs, override=override):
+                        device = printer(model)
+                        device['pause_resume']['is_paused'] = True
+                        device['gcode_macro PAUSE'] = {
+                            'nozzle_target': 210., 'part_cooling': 0.5,
+                            'auxiliary_cooling': 0.,
+                        }
+                        device['box'] = {'data_ready': cfs, 'boxes': [1] if cfs else []}
+                        commands = render('macros.cfg', 'RESUME', device, override)
+                        setup = '_BOX_RESUME_PREPARE' if cfs else 'M109 S210.0'
+                        speed = ' VELOCITY=150' if override else ''
+                        self.assertIn(setup, commands)
+                        self.assertLess(commands.index(setup), commands.index(
+                            'FILAMENT_RETURN_FROM_PAUSE' + speed))
+                        self.assertEqual(commands[-3:], [
+                            'FILAMENT_RETURN_FROM_PAUSE' + speed,
+                            'RESUME_BASE' + speed,
+                            '_BOX_RESUME_COMMIT',
+                        ])
 
     def test_cancel_does_not_retract_twice_after_pause(self):
         device = printer('plus')
@@ -723,33 +939,33 @@ class MacroRenderingTests(unittest.TestCase):
 
     def test_cancel_uses_shared_separation_only_for_an_unpaused_print(self):
         for model in ('plus', 'pro'):
+            maximum = printer(model)['toolhead']['axis_maximum']['z']
             for state, paused, homed, z in (
                     ('printing', False, 'xyz', 20),
                     ('paused', True, 'xyz', 20),
                     ('printing', True, 'xyz', 20),
                     ('standby', False, 'xyz', 20),
                     ('printing', False, 'xy', 20),
-                    ('printing', False, 'xyz', 348)):
+                    ('printing', False, 'xyz', maximum - 2)):
                 with self.subTest(model=model, state=state, paused=paused,
                                   homed=homed, z=z):
                     device = printer(model, homed)
                     device['box'] = {}
                     device['print_stats']['state'] = state
                     device['pause_resume']['is_paused'] = paused
-                    device['toolhead'].update(position={'z': z},
-                                              axis_maximum={'z': 350})
+                    device['toolhead']['position']['z'] = z
                     cancel = render('macros.cfg', 'CANCEL_PRINT', device)
                     params = dict(part.split('=') for part in
                                   cancel[-1].split()[1:])
                     park = render('macros.cfg', '_PARK_AFTER_PRINT', device,
                                   params)
                     separate = (state == 'printing' and not paused
-                                and homed == 'xyz' and z <= 340)
+                                and homed == 'xyz' and z <= maximum - 10)
                     self.assertEqual('_SEPARATE_FROM_PRINT' in park, separate)
                     if separate:
                         self.assertLess(park.index('_SEPARATE_FROM_PRINT'),
                                         park.index('PARK MIN_Z=100 LIFT=0'))
-                    elif state in ('printing', 'paused') and paused and homed == 'xyz' and z <= 340:
+                    elif state in ('printing', 'paused') and paused and homed == 'xyz' and z <= maximum - 10:
                         self.assertIn('PARK MIN_Z=100 LIFT=0', park)
                     self.assertLess(cancel.index('TURN_OFF_HEATERS'),
                                     len(cancel) - 1)
@@ -762,7 +978,7 @@ class MacroRenderingTests(unittest.TestCase):
             initial_speed=720, clearance_speed=1800, diagonal_speed=6000)
         self.assertEqual(render('macros.cfg', '_SEPARATE_FROM_PRINT', device),
                          ['G91', 'G1 Z0.6 F720', '_DETACH_FROM_PRINT',
-                          'G1 Z11.4 F1800', 'M400'])
+                          'G1 Z11.4 F1800.0', 'M400'])
         device['configfile']['settings']['extended_zone_transform'] = {
             'standard_y_max': 355}
         device['toolhead']['axis_minimum'] = {'x': -4, 'y': -6}
@@ -788,19 +1004,19 @@ class MacroRenderingTests(unittest.TestCase):
 
     def test_cancel_retracts_and_wipes_only_with_hot_nozzle_and_clearance(self):
         for model in ('plus', 'pro'):
+            maximum = printer(model)['toolhead']['axis_maximum']['z']
             for hot, homed, z in ((True, 'xyz', 20), (False, 'xyz', 20),
-                                  (True, 'xyz', 348), (True, 'xy', 20)):
+                                  (True, 'xyz', maximum - 2), (True, 'xy', 20)):
                 with self.subTest(model=model, hot=hot, homed=homed, z=z):
                     device = printer(model, homed)
                     device['box'] = {}
                     device['extruder']['can_extrude'] = hot
-                    device['toolhead'].update(
-                        position={'z': z}, axis_maximum={'z': 350})
+                    device['toolhead']['position']['z'] = z
                     commands = render('macros.cfg', '_PARK_AFTER_PRINT',
                                       device, {'SERVICE': '1', 'RETRACT': '1',
                                                'SEPARATE': '1'})
-                    self.assertEqual('G1 E-3 F1800' in commands, hot)
-                    clear = homed == 'xyz' and z <= 340
+                    self.assertEqual('G1 E-3 F360.0' in commands, hot)
+                    clear = homed == 'xyz' and z <= maximum - 10
                     park = ('PARK MIN_Z=100 LIFT=0' if clear
                             else 'PARK LOCATION=HERE MIN_Z=100 LIFT=10')
                     self.assertIn(park, commands)
@@ -814,29 +1030,34 @@ class MacroRenderingTests(unittest.TestCase):
         device['extruder'].update(can_extrude=True, target=220)
         commands = render('macros.cfg', 'PAUSE', device)
         self.assertLess(commands.index('PAUSE_BASE'),
-                        commands.index('G1 E-2 F1800'))
+                        commands.index('G1 E-2.0 F360.0'))
         self.assertIn('PARK LIFT=0', commands)
 
     def test_no_extrusion_pause_requests_extra_clearance_inside_z_travel(self):
-        for z, expected in ((100., "PARK LIFT=40.0"), (325., "PARK LIFT=17.5"),
-                            (349., "PARK LOCATION=HERE LIFT=3.5")):
-            with self.subTest(z=z):
-                device = printer('plus')
-                device['toolhead']['position']['z'] = z
-                commands = render('macros.cfg', 'PAUSE', device, {'PARK_LIFT': 50})
-                self.assertIn(expected, commands)
-                self.assertEqual('_SEPARATE_FROM_PRINT' in commands, z <= 342.5)
+        for model in ('plus', 'pro'):
+            maximum = printer(model)['toolhead']['axis_maximum']['z']
+            for z, expected in (
+                    (100., 'PARK LIFT=40.0'),
+                    (maximum - 27.5, 'PARK LIFT=17.5'),
+                    (maximum - 3.5, 'PARK LOCATION=HERE LIFT=3.5')):
+                with self.subTest(model=model, z=z):
+                    device = printer(model)
+                    device['toolhead']['position']['z'] = z
+                    commands = render('macros.cfg', 'PAUSE', device, {'PARK_LIFT': 50})
+                    self.assertIn(expected, commands)
+                    self.assertEqual('_SEPARATE_FROM_PRINT' in commands,
+                                     z <= maximum - 10)
 
     def test_pause_reuses_finish_separation_without_extra_park_lift(self):
         for model in ('plus', 'pro'):
-            for homed, z in (('xyz', 10), ('xyz', 348), ('xy', 10)):
+            maximum = printer(model)['toolhead']['axis_maximum']['z']
+            for homed, z in (('xyz', 10), ('xyz', maximum - 2), ('xy', 10)):
                 with self.subTest(model=model, homed=homed, z=z):
                     device = printer(model, homed)
-                    device['toolhead'].update(position={'z': z},
-                                              axis_maximum={'z': 350})
+                    device['toolhead']['position']['z'] = z
                     pause = render('macros.cfg', 'PAUSE', device)
                     finish = render('macros.cfg', 'END_PRINT', device)
-                    clear = homed == 'xyz' and z <= 340
+                    clear = homed == 'xyz' and z <= maximum - 10
                     self.assertEqual('_SEPARATE_FROM_PRINT' in pause, clear)
                     if clear:
                         self.assertIn('_SEPARATE_FROM_PRINT', finish)
