@@ -42,7 +42,8 @@ def printer(model, homed='xyz', cartographer=False):
         if name.startswith('variable_')
     }
     settings = {
-        'k2_homing_sequence': {'probe_max_temperature': 150, 'xy_service_speed': 120},
+        'k2_homing_sequence': {'probe_max_temperature': 150, 'xy_service_speed': 120,
+                               'clearance': 5.0},
         'printer': {'max_z_velocity': 30 if model == 'plus' else 10},
         'z_align': {'rise_slow_speed': 10 if model == 'plus' else 5},
         'resonance_tester': {'probe_points': ((175., 175., 100.),)},
@@ -225,7 +226,7 @@ class MacroRenderingTests(unittest.TestCase):
         mesh = '_PREPARE_PRINT_MESH'
         self.assertEqual(commands[commands.index(prepare) + 1], mesh)
         self.assertEqual(commands[commands.index(mesh) + 1:][:2],
-                         ['PARK', 'M109 S220.0'])
+                         ['PARK MIN_Z=5.0 LIFT=0', 'M109 S220.0'])
         self.assertEqual(commands[-2:],
                          ['PRINT_WATCH_START', 'REPORT_PRINTING'])
         self.assertLess(commands.index('M109 S220.0'),
@@ -346,6 +347,32 @@ class MacroRenderingTests(unittest.TestCase):
                            '_RUN_CARTOGRAPHER_MESH', device, params),
                     [f'INFO {verb} the bed surface to build the bed mesh.',
                      f'_CARTOGRAPHER_MESH_BASE {expected_args}'])
+
+    def test_print_start_reuses_mesh_clearance(self):
+        for model in ('plus', 'pro'):
+            config = configparser.RawConfigParser(inline_comment_prefixes=('#',))
+            config.read([ROOT / f'models/k2-{model}.cfg',
+                         ROOT / f'models/cartographer-k2-{model}.cfg'])
+            clearance = config.getfloat('k2_homing_sequence', 'clearance')
+            self.assertEqual(config.getfloat('bed_mesh', 'horizontal_move_z'),
+                             clearance)
+            device = printer(model, cartographer=True)
+            device['box'] = {}
+            for z, minimum in ((clearance, clearance), (10, clearance), (3, 7.0)):
+                with self.subTest(model=model, z=z, minimum=minimum):
+                    settings = device['configfile']['settings']
+                    settings['k2_homing_sequence']['clearance'] = minimum
+                    start = render('macros.cfg', 'START_PRINT', device,
+                                   {'BED_TEMP': '70', 'EXTRUDER_TEMP': '220'})
+                    park = start[start.index('_PREPARE_PRINT_MESH') + 1]
+                    device['toolhead']['position']['z'] = z
+                    device['gcode_move'] = {'gcode_position': {'z': z}}
+                    params = dict(arg.split('=') for arg in park.split()[1:])
+                    moves = render('macros.cfg', 'PARK', device, params)
+                    self.assertEqual(moves[-2:], ['BOX_GO_TO_WASTEBIN', 'M400'])
+                    expected = ['G1 Z7.0'] if z < minimum else []
+                    self.assertEqual([line.split(' F')[0] for line in moves
+                                      if line.startswith('G1 Z')], expected)
 
     def test_park_lifts_in_gcode_coordinates_with_z_offset(self):
         device = printer('plus')
