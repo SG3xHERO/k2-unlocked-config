@@ -177,6 +177,27 @@ class PayloadValidationTests(unittest.TestCase):
                 with self.subTest(path=path.name, macro=name):
                     self.assertEqual(parsed, name)
 
+    def test_native_slicer_fan_aliases_and_owner_override_order(self):
+        command_parts = re.compile(r'([A-Z_]+|[A-Z*])')
+        for name in ('K2Plus.cfg', 'K2Pro.cfg'):
+            with self.subTest(model=name):
+                profile = configparser.RawConfigParser(strict=False)
+                profile.read(self.klipper / name)
+                includes = [section.removeprefix('include ')
+                            for section in profile.sections()
+                            if section.startswith('include ')]
+                self.assertIn('macros.cfg', includes)
+                self.assertEqual(includes[-1], 'printer-overrides.cfg')
+                profile.read(self.klipper / 'macros.cfg')
+                for macro in ('M106', 'M107'):
+                    alias = profile['gcode_macro ' + macro]['rename_existing']
+                    self.assertRegex(alias, r'^M[0-9]+(?:\.[0-9]+)?$')
+                    self.assertEqual(''.join(command_parts.split(alias)[:3]).strip(), alias)
+                # An explicitly customized local macro still wins over defaults.
+                profile.read_string('[gcode_macro M106]\nrename_existing: M106.9\ngcode: M106.9 S100\n')
+                self.assertEqual(profile['gcode_macro M106']['rename_existing'], 'M106.9')
+                self.assertEqual(profile['gcode_macro M106']['gcode'], 'M106.9 S100')
+
     def test_models_share_probe_detector_settings(self):
         def detector(model):
             profile = configparser.ConfigParser(interpolation=None, strict=False)

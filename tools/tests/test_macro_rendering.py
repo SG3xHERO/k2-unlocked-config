@@ -131,6 +131,77 @@ def printer(model, homed='xyz', cartographer=False):
 
 
 class MacroRenderingTests(unittest.TestCase):
+    def test_indexed_slicer_fan_dispatch_for_both_models(self):
+        def dispatch(device, command, params):
+            script = render('macros.cfg', command, device, params)
+            self.assertEqual(len(script), 1)
+            helper, *args = script[0].split()
+            self.assertEqual(helper, '_SET_SLICER_FAN')
+            return render('macros.cfg', helper, device,
+                          dict(arg.split('=', 1) for arg in args))
+
+        for model in ('plus', 'pro'):
+            device = printer(model)
+            config = model_config(model)
+            self.assertIn('fan', config)
+            self.assertIn('fan_generic auxiliary_fan', config)
+            self.assertIn('temperature_fan_manual_floor chamber_exhaust_fans', config)
+            for command, params, expected in (
+                ('M106', {}, 'M106.1 S255.0'),
+                ('M106', {'S': '125.5'}, 'M106.1 S125.5'),
+                ('M106', {'P': '0', 'S': '0'}, 'M106.1 S0.0'),
+                ('M107', {}, 'M107.1'),
+                ('M107', {'P': '0'}, 'M107.1'),
+                ('M106', {'P': '2'}, 'SET_FAN_SPEED FAN=auxiliary_fan SPEED=1.0'),
+                ('M106', {'P': '2', 'S': '204'}, 'SET_FAN_SPEED FAN=auxiliary_fan SPEED=0.8'),
+                ('M106', {'P': '2', 'S': '0'}, 'SET_FAN_SPEED FAN=auxiliary_fan SPEED=0.0'),
+                ('M107', {'P': '2'}, 'SET_FAN_SPEED FAN=auxiliary_fan SPEED=0.0'),
+                ('M106', {'P': '1', 'S': '51'}, 'SET_TEMPERATURE_FAN_MANUAL_SPEED TEMPERATURE_FAN=chamber_exhaust_fans SPEED=0.2'),
+                ('M106', {'P': '3'}, 'SET_TEMPERATURE_FAN_MANUAL_SPEED TEMPERATURE_FAN=chamber_exhaust_fans SPEED=1.0'),
+                ('M106', {'P': '3', 'S': '0'}, 'SET_TEMPERATURE_FAN_MANUAL_SPEED TEMPERATURE_FAN=chamber_exhaust_fans SPEED=0.0'),
+                ('M107', {'P': '1'}, 'SET_TEMPERATURE_FAN_MANUAL_SPEED TEMPERATURE_FAN=chamber_exhaust_fans SPEED=0.0'),
+                ('M107', {'P': '3'}, 'SET_TEMPERATURE_FAN_MANUAL_SPEED TEMPERATURE_FAN=chamber_exhaust_fans SPEED=0.0'),
+            ):
+                with self.subTest(model=model, command=command, params=params):
+                    self.assertEqual(dispatch(device, command, params), [expected])
+            for command in ('M106', 'M107'):
+                for index in ('-1', '4', '2.5', 'bad', '', 'nan', 'inf'):
+                    with self.subTest(model=model, command=command, index=index):
+                        with self.assertRaisesRegex(ValueError, 'Unsupported fan index'):
+                            dispatch(device, command, {'P': index})
+            # Traditional parsing may turn textual non-finite values into keys.
+            for command in ('M106', 'M107'):
+                for params in ({'M': '106', 'SNAN': ''},
+                               {'M': '106', 'PINF': ''},
+                               {'M': '106', 'S': '1', 'E': '309'}):
+                    with self.subTest(model=model, command=command, params=params):
+                        with self.assertRaisesRegex(ValueError, 'Unsupported M106/M107 parameter'):
+                            dispatch(device, command, params)
+            for speed in ('-1', '256', 'bad', '', 'nan', 'inf', '-inf'):
+                with self.subTest(model=model, speed=speed):
+                    with self.assertRaisesRegex(ValueError, 'Fan speed S must'):
+                        dispatch(device, 'M106', {'S': speed})
+
+    def test_pause_resume_keeps_existing_fan_control(self):
+        for model in ('plus', 'pro'):
+            with self.subTest(model=model):
+                device = printer(model)
+                device['fan_generic auxiliary_fan'] = {'speed': 0.8}
+                device['fan']['speed'] = 0.4
+                pause = render('macros.cfg', 'PAUSE', device)
+                self.assertIn('SET_GCODE_VARIABLE MACRO=PAUSE VARIABLE=part_cooling VALUE=0.4', pause)
+                self.assertIn('SET_GCODE_VARIABLE MACRO=PAUSE VARIABLE=auxiliary_cooling VALUE=0.8', pause)
+                self.assertIn('M107', pause)
+                self.assertIn('SET_FAN_SPEED FAN=auxiliary_fan SPEED=0', pause)
+                device['pause_resume']['is_paused'] = True
+                device['gcode_macro PAUSE'] = dict(nozzle_target=0,
+                    part_cooling=0.4, auxiliary_cooling=0.8)
+                resume = render('macros.cfg', 'RESUME', device)
+                self.assertIn('M106 S102', resume)
+                self.assertIn('SET_FAN_SPEED FAN=auxiliary_fan SPEED=0.8', resume)
+                self.assertFalse(any('TEMPERATURE_FAN_MANUAL_SPEED' in line
+                                     for line in pause + resume))
+
     def test_model_profiles_supply_real_macro_limits(self):
         for model, limits, center, temperature in (
                 ('plus', (352.5, 400., 352.5), 175., 350.),
