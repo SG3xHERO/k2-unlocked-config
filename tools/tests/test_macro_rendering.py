@@ -176,6 +176,32 @@ class MacroRenderingTests(unittest.TestCase):
                                       homed=homed):
                         self._check_print_start(model, scanner, homed, params)
 
+    def test_print_start_resets_only_live_z_before_homing(self):
+        for model in ('plus', 'pro'):
+            for scanner in (False, True):
+                for retry in (False, True):
+                    with self.subTest(model=model, scanner=scanner, retry=retry):
+                        device = printer(model, cartographer=scanner)
+                        device['virtual_sdcard']['retrying_bed_inspection'] = retry
+                        commands = render('macros.cfg', 'START_PRINT', device,
+                                          {'BED_TEMP': '70', 'EXTRUDER_TEMP': '220'})
+                        self.assertEqual([line for line in commands
+                                          if line.startswith('SET_GCODE_OFFSET')],
+                                         ['SET_GCODE_OFFSET Z=0'])
+                        self.assertLess(commands.index('SET_GCODE_OFFSET Z=0'),
+                                        commands.index('HOME_FOR_PRINT'))
+
+    def test_pause_resume_and_cfs_macros_do_not_reset_live_z(self):
+        for filename in ('macros.cfg', 'cfs.cfg'):
+            config = configparser.RawConfigParser(strict=False)
+            config.read(ROOT / filename)
+            for section in config.sections():
+                if not section.startswith('gcode_macro ') or section == 'gcode_macro START_PRINT':
+                    continue
+                with self.subTest(section=section):
+                    self.assertNotIn('SET_GCODE_OFFSET', config[section]['gcode'])
+                    self.assertNotIn('START_PRINT', config[section]['gcode'])
+
     def test_print_start_always_uses_current_commands(self):
         for model in ('plus', 'pro'):
             with self.subTest(model=model):
