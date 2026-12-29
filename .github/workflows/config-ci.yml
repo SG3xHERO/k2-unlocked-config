@@ -51,8 +51,8 @@ jobs:
         if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          repository: carmanspb/k2-unlocked-package-feed
-          ref: ffff6eb68ab44950364fe1fa04ae990393609b00
+          repository: SG3xHERO/k2-unlocked-package-feed
+          ref: 8ddd6e8caa4ae59dfc4a5c13cba44604497dd72f
           path: .feed-validation
           persist-credentials: false
       - name: Test protected configuration contracts
