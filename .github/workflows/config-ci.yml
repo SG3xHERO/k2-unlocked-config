@@ -3,7 +3,7 @@ name: Validate printer configuration
 on:
   pull_request:
   push:
-    branches: [develop, main]
+    branches: [develop, main, 'test/**']
   workflow_dispatch:
 
 permissions:
@@ -55,6 +55,11 @@ jobs:
           ref: ffff6eb68ab44950364fe1fa04ae990393609b00
           path: .feed-validation
           persist-credentials: false
+      - name: Use the proposed package layout
+        run: |
+          rm -rf .feed-validation
+          git clone -q https://github.com/SG3xHERO/k2-unlocked-package-feed .feed-validation
+          git -C .feed-validation checkout -q 5eb1a2eb3bfa2fa63da360be8af3bdecf28d1456
       - name: Test protected configuration contracts
         if: needs.changes.result != 'success' || needs.changes.outputs.build == 'true'
         run: |
