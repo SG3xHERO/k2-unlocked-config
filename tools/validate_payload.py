@@ -52,7 +52,8 @@ def validate_archive(archive):
 def printer_layout(feed):
     """Use only printer mappings, including when validating against a pre-migration Feed pin."""
     layout = tomllib.loads((feed / 'config/package-layouts.toml').read_text())['packages']['k2-unlocked-config']
-    return {'files': {source: target for source, target in layout['files'].items()
+    files = layout['files'] | layout.get('optional_files', {})  # Config must ship every mapped file.
+    return {'files': {source: target for source, target in files.items()
                       if source == 'LICENSE' or source.startswith('printer/klipper/')},
             'directories': {source: target for source, target in layout.get('directories', {}).items()
                             if source.startswith('printer/klipper/')}}
@@ -78,7 +79,7 @@ def validate_installed(payload):
             raise ValueError('Config payload would overwrite a protected runtime file')
     defaults = payload / 'etc/k2-unlocked/defaults'
     klipper = defaults / 'klipper'
-    for name in ['K2Plus.cfg', 'K2Pro.cfg']:
+    for name in ['K2Plus.cfg', 'K2Pro.cfg', 'K2.cfg']:
         text = (klipper / name).read_text()
         includes = re.findall(r'^\[include ([^\]\n]+)\]$', text, re.M)
         if not includes or includes[-1] != 'printer-overrides.cfg':

@@ -2,22 +2,23 @@
 
 For printer setup and calibration, follow the [Cartographer owner guide](https://k2unlocked.org/cartographer.html).
 
-K2 Unlocked Klipper provides the plugin. Config provides two complete profiles
+K2 Unlocked Klipper provides the plugin. Config provides three complete profiles
 with model-specific settings and one shared macros file:
 
 | Printer | Source under `printer/klipper/models/` | Reference XY | Coil mesh bounds | Grid | Speed |
 | --- | --- | --- | --- | --- | --- |
 | K2 Plus | `cartographer-k2-plus.cfg` | 175,175 | 15,29 to 335,334 | 25×25 | 150 mm/s |
 | K2 Pro | `cartographer-k2-pro.cfg` | 150,150 | 15,29 to 285,274 | 15×15 | 100 mm/s |
+| K2 | `cartographer-k2.cfg` | 130,130 | 15,29 to 245,234 | 13×13 | 100 mm/s |
 
-Both use one X-direction snake scan at Z3, a maximum 5 mm corner radius,
-Z10 positioning clearance, and PRTouch homing. K2 Pro geometry is a conservative
-baseline that requires hardware validation.
+All use one X-direction snake scan at Z3, a maximum 5 mm corner radius,
+Z10 positioning clearance, and PRTouch homing. K2 Pro and K2 geometry is a
+conservative baseline that requires hardware validation.
 
 Firmware assembly maps `klipper/cartographer-{model}.cfg` to
 `klipper/cartographer.cfg`. The existing `k2-application-settings` service selects
-`K2Plus` or `K2Pro` from the factory model and installs the matching profile under
-that shared name. Both profiles include `cartographer-macros.cfg`. Packaging deploys that file
+`K2Plus`, `K2Pro`, or `K2` from the factory model and installs the matching profile under
+that shared name. All profiles include `cartographer-macros.cfg`. Packaging deploys that file
 by default, but Klipper loads its macros only when the selected Cartographer
 profile is included. Config, Feed, and assembly changes must be released
 together to provide this mapping.
