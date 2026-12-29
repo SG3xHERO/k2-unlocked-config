@@ -78,7 +78,7 @@ def validate_installed(payload):
             raise ValueError('Config payload would overwrite a protected runtime file')
     defaults = payload / 'etc/k2-unlocked/defaults'
     klipper = defaults / 'klipper'
-    for name in ['K2Plus.cfg', 'K2Pro.cfg']:
+    for name in ['K2Plus.cfg', 'K2Pro.cfg', 'K2.cfg']:
         text = (klipper / name).read_text()
         includes = re.findall(r'^\[include ([^\]\n]+)\]$', text, re.M)
         if not includes or includes[-1] != 'printer-overrides.cfg':

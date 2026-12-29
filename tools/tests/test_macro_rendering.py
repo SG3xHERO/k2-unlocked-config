@@ -53,10 +53,11 @@ def model_config(model, cartographer=False):
                 for key, value in source[section].items():
                     config[section][key] = value
 
-    read(f'models/k2-{model}.cfg')
+    read('models/k2.cfg' if model == 'base' else f'models/k2-{model}.cfg')
     if cartographer:
         # The enabled local override includes the installed model-specific file.
-        read(f'models/cartographer-k2-{model}.cfg')
+        read('models/cartographer-k2.cfg' if model == 'base'
+             else f'models/cartographer-k2-{model}.cfg')
     return config
 
 
@@ -89,6 +90,8 @@ def printer(model, homed='xyz', cartographer=False):
         'extended_zone_transform': ('standard_y_max',),
     }
     for section, keys in numeric_options.items():
+        if not config.has_section(section):
+            continue  # The base K2 has no chamber heater.
         for key in keys:
             settings[section][key] = config.getfloat(section, key)
 
